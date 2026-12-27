@@ -159,7 +159,7 @@ Return JSON: {"suggestions": ["v1", "v2", "v3"]}`;
                 if (!lost && serverResponse?.ok && serverResponse.data?.success) {
                   const serverResults = serverResponse.data.data.rounds
                     .flatMap((r: { alternatives: { text: string; score: number }[] }) => r.alternatives)
-                    .filter((v: { score: number }) => v.score > origScore)
+                    .filter((v: { score: number }) => v.score >= origScore)
                     .sort((a: { score: number }, b: { score: number }) => b.score - a.score)
                     .slice(0, 3);
                   if (serverResults.length === 0) {
@@ -199,9 +199,9 @@ Return JSON: {"suggestions": ["v1", "v2", "v3"]}`;
           score: localEngine.evaluate({ text: s, platform: 'x', isThread: false, hasMedia: !!hasMedia, mediaType, isQuoteTweet, quotedMediaType }).score,
         }));
 
-        // ONLY show results that score HIGHER than original
+        // Never show a result that scores lower than the original
         const better = scored
-          .filter(s => s.score > baseScore)
+          .filter(s => s.score >= baseScore)
           .sort((a, b) => b.score - a.score);
 
         setLoading(false);
@@ -235,7 +235,7 @@ Return JSON: {"suggestions": ["v1", "v2", "v3"]}`;
       {results.length > 0 && (
         <div className="reachos-tool-result">
           {results.map((s) => (
-            <CopyCard key={s.text} text={s.text} title={`${s.score}`} note={`+${s.score - localBaseline} ${t('vsYours')}`} />
+            <CopyCard key={s.text} text={s.text} title={`${s.score}`} note={s.score > localBaseline ? `+${s.score - localBaseline} ${t('vsYours')}` : undefined} />
           ))}
         </div>
       )}
