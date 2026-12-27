@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { applyRateLimit, authenticateRequest } from '@lib/middleware';
 import { env } from '@lib/env';
+import { MAX_CONTEXT_CHARS, boundedString, readJsonObject } from '@lib/validation';
+import { parseSuggestions } from '@reach/ai-checks';
+import { CLAUDE_REQUEST, claudeText } from '@reach/shared-types';
 
 export const runtime = 'nodejs';
 export const maxDuration = 30;
@@ -10,8 +13,6 @@ export async function OPTIONS() {
 }
 
 export async function POST(request: NextRequest) {
-  const body = await request.json();
-
   // Signed-in users only: this route spends the server's Anthropic key
   // and/or stores user data, so anonymous callers are rejected.
   const auth = await authenticateRequest(request);
@@ -20,6 +21,13 @@ export async function POST(request: NextRequest) {
 
   const rateLimited = applyRateLimit(request, userId);
   if (rateLimited) return rateLimited;
+
+  const body = await readJsonObject(request);
+  if (!body) {
+    return NextResponse.json({ success: false, error: 'Invalid JSON body' }, { status: 400 });
+  }
+  // The context goes into the prompt, so its size is capped.
+  const context = boundedString(body.context, MAX_CONTEXT_CHARS)?.trim() || 'General tweet engagement';
 
   if (!env.ANTHROPIC_API_KEY) {
     return NextResponse.json(
@@ -37,9 +45,7 @@ export async function POST(request: NextRequest) {
         'anthropic-version': '2023-06-01',
       },
       body: JSON.stringify({
-        model: 'claude-haiku-4-5-20251001',
-        max_tokens: 512,
-        temperature: 0.7,
+        ...CLAUDE_REQUEST,
         system: 'You generate engaging reply templates for X/Twitter. Return ONLY valid JSON.',
         messages: [
           {
@@ -50,7 +56,7 @@ export async function POST(request: NextRequest) {
 - Be under 100 characters each
 - Include a question or open-ended element
 
-Context: ${body.context || 'General tweet engagement'}
+Context: ${context}
 
 Return JSON: {"suggestions": ["reply1", "reply2", "reply3"]}`,
           },
@@ -63,17 +69,10 @@ Return JSON: {"suggestions": ["reply1", "reply2", "reply3"]}`,
     }
 
     const data = await response.json();
-    const raw = data.content?.[0]?.text ?? '{}';
-    const cleaned = raw
-      .replace(/```json\n?/g, '')
-      .replace(/```\n?/g, '')
-      .trim();
-    const result = JSON.parse(cleaned);
+    const suggestions = parseSuggestions(claudeText(data), { maxLength: 280, maxItems: 5 });
+    if (suggestions.length === 0) throw new Error('Model reply held no suggestions');
 
-    return NextResponse.json({
-      success: true,
-      suggestions: result.suggestions || [],
-    });
+    return NextResponse.json({ success: true, suggestions });
   } catch (error) {
     return NextResponse.json(
       {

@@ -1,12 +1,12 @@
 import Anthropic from '@anthropic-ai/sdk';
+import { CLAUDE_REQUEST, claudeText } from '@reach/shared-types';
+import { extractJson, isJsonObject } from './llm-json';
 
 export function createClaudeClient(apiKey: string): Anthropic {
   return new Anthropic({ apiKey });
 }
 
 export interface ClaudeAnalysisOptions {
-  maxTokens?: number;
-  temperature?: number;
   timeoutMs?: number;
 }
 
@@ -16,14 +16,12 @@ export async function analyzeWithClaude(
   userPrompt: string,
   options: ClaudeAnalysisOptions = {}
 ): Promise<string | null> {
-  const { maxTokens = 512, temperature = 0.3, timeoutMs = 25000 } = options;
+  const { timeoutMs = 25000 } = options;
 
   try {
     const response = await Promise.race([
       client.messages.create({
-        model: 'claude-haiku-4-5-20251001' as string,
-        max_tokens: maxTokens,
-        temperature,
+        ...CLAUDE_REQUEST,
         system: systemPrompt,
         messages: [{ role: 'user', content: userPrompt }],
       }),
@@ -32,9 +30,7 @@ export async function analyzeWithClaude(
       ),
     ]);
 
-    // Extract text from response
-    const textBlock = response.content.find(b => b.type === 'text');
-    return textBlock?.text ?? null;
+    return claudeText(response) || null;
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     console.error('[ReachOS] Claude API error:', msg);
@@ -46,15 +42,16 @@ export async function analyzeWithClaude(
   }
 }
 
-// Helper to parse JSON from Claude response (handles markdown code blocks)
+/**
+ * The JSON object in a Claude reply, tolerating code fences and surrounding
+ * prose. Its fields are not checked: callers validate the ones they read.
+ */
 export function parseClaudeJSON<T>(response: string | null): T | null {
   if (!response) return null;
-  try {
-    // Strip markdown code blocks if present
-    const cleaned = response.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
-    return JSON.parse(cleaned) as T;
-  } catch {
+  const parsed = extractJson(response, isJsonObject);
+  if (parsed === null) {
     console.error('[ReachOS] Failed to parse Claude JSON response');
     return null;
   }
+  return parsed as T;
 }

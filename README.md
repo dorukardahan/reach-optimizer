@@ -14,12 +14,12 @@
 
 ---
 
-ReachOS is a Chrome extension that scores your tweets in real time against 25 signals (the 22-signal taxonomy [xAI published on 2026-05-15](https://github.com/xai-org/x-algorithm), plus topic consistency, ad disclosure, and post frequency) and shows you what to change. A numeric reach interval is shown only after your own posts beat your usual reach on held-out history. Until then the forecast says **uncalibrated** and the checklist is the output. BYOK (Bring Your Own Keys) — fully self-hostable.
+ReachOS is a Chrome extension that scores your tweets in real time against 25 signals (the 22-signal taxonomy [xAI published on 2026-05-15](https://github.com/xai-org/x-algorithm), plus topic consistency, ad disclosure, and post frequency) and shows you what to change. A numeric reach interval is shown only after your own posts beat your usual reach on held-out history. Until then the forecast says **Not yet** and the checklist is the output. BYOK (Bring Your Own Keys) — fully self-hostable.
 
 ```
 You type a tweet.
 ReachOS scores the checklist as you type.
-Until your history beats your usual reach, the forecast says "uncalibrated".
+Until a forecast beats your usual reach, it says "Not yet".
 ```
 
 > **v4.0 (May 2026):** ReachOS realigned to xAI's published Phoenix-era algorithm. Outbound links are no longer penalized; instead, descriptive link anchors with a curiosity gap drive the new `click` signal. See [CHANGELOG.md](CHANGELOG.md) for the full migration notes.
@@ -29,6 +29,8 @@ Until your history beats your usual reach, the forecast says "uncalibrated".
 ### Score Overlay + Reach Forecast
 Real-time 0-100 score as you type in the X.com composer. Signal bars grouped into 4 buckets — Engagement, Curiosity, Dwell, Risk — summing 25 signal predictors. Reach Forecast shows an interval only when a per-account model beats that account's rolling median on newer posts. Otherwise it stays uncalibrated.
 
+The panel is in English or Turkish. It follows X's display language; to pick one yourself, open the extension popup and go to Settings. The scoring rules only read English for now, so the panel says when a draft in another language gets a less accurate score.
+
 ![Score Overlay with Reach Forecast](docs/screenshots/overlay-score-forecast.png)
 
 ### X-Ray Mode
@@ -37,7 +39,7 @@ Scores every tweet on your timeline as you scroll. Color-coded pills (red/orange
 ![X-Ray Mode](docs/screenshots/xray-mode.png)
 
 ### AI-Powered Analysis (BYOK)
-- **AI Slop Detection** - Flags AI-sounding language (28 weighted patterns + Claude verification)
+- **AI Slop Detection** - Says whether a post reads like AI wrote it, quotes the words that do it, and says what to change
 - **Hook Quality Assessment** - 6-dimension analysis of your opening line
 - **Auto-Optimize** - 5 rounds of iterative AI rewriting, keeps the best version
 - **Self-Reply Generator** - Creates a self-reply to kickstart conversation
@@ -144,7 +146,7 @@ pnpm --filter @reach/rules-engine backtest -- --snapshots snapshots.json
 pnpm --filter @reach/rules-engine backtest -- a.json b.json --study --timezone Europe/Istanbul
 ```
 
-`posts.json` is an array of posts with `public_metrics` (the X API post shape). Replies, posts younger than 3 days, captions with no scorable text, and duplicate captions are dropped from the fit. Posts from the last 3 days stay in the live recency and topic context; their impressions are still moving, so they stay out of the rolling baseline. The daily calibrate cron fits the per-account model for tracked tweets and stores it on the user. The extension reads that snapshot, refreshing account health when the cache is missing, and shows the checklist when no model has passed.
+`posts.json` is an array of posts with `public_metrics` (the X API post shape). Replies, posts younger than 3 days, captions with no scorable text, and duplicate captions are dropped from the fit. Posts from the last 3 days stay in the live recency and topic context; their impressions are still moving, so they stay out of the rolling baseline. The daily calibrate cron fits the per-account model for tracked tweets and stores it on the user. A model fitted on different scoring rules (`SCORING_CONTRACT`) is not used: the forecast stays uncalibrated until the next daily fit, once the extension and the server are both up to date. The extension reads that snapshot, refreshing account health when the cache is missing, and shows the checklist when no model has passed.
 
 ### Draftroom score
 
@@ -320,11 +322,11 @@ reach-optimizer/
 │   │   ├── src/signals/        # one predictor per signal
 │   │   ├── src/forecast/       # ridge model + backtest CLI
 │   │   ├── src/config/         # weights.json
-│   │   └── src/__tests__/      # 124 tests
+│   │   └── src/__tests__/      # 158 tests
 │   ├── ai-checks/              # AI analysis (Claude integration)
 │   │   ├── src/analyzer.ts     # Slop + hook + suggestions
 │   │   ├── src/slop-detector.ts # 28 heuristic patterns
-│   │   └── src/__tests__/      # 13 tests
+│   │   └── src/__tests__/      # 51 tests
 │   └── shared-types/           # TypeScript types for all packages
 ├── docs/
 │   └── prd-self-learning-reach-engine.md
@@ -349,12 +351,12 @@ reach-optimizer/
 
 | Endpoint | Method | Auth | Description |
 |----------|--------|------|-------------|
-| `/api/tweets/track` | POST | Optional | Save posted tweet + predicted reach |
+| `/api/tweets/track` | POST | JWT | Save posted tweet + predicted reach |
 | `/api/tweets/metrics` | GET | JWT | Real engagement metrics for tracked tweets |
 | `/api/account-health` | GET | JWT | 5-factor account health + reach multiplier |
 | `/api/timing` | GET/POST | No | Optimal posting time windows by timezone |
-| `/api/trending` | GET | No | Currently trending topics on X |
-| `/api/weights` | GET | Optional | Personalized weight adjustments |
+| `/api/trending` | GET | JWT | Currently trending topics on X |
+| `/api/weights` | GET | JWT | Personalized weight adjustments |
 | `/api/calibration/report` | GET | JWT | Score vs outcome correlation report |
 
 ### Auth
@@ -367,11 +369,15 @@ reach-optimizer/
 ## Running Tests
 
 ```bash
-# Package tests (104 passing: 91 rules-engine + 13 ai-checks)
+# All tests (369 passing: 158 rules-engine, 51 ai-checks, 106 api, 54 extension)
 pnpm test
 
-# Rules engine only (124 tests)
+# Rules engine only (158 tests)
 pnpm --filter @reach/rules-engine test
+
+# API request parsing and scoring helpers, extension helpers
+pnpm --filter @reach/api test
+pnpm --filter @reach/extension test
 
 # Time-ordered backtest against one or more posts files
 pnpm --filter @reach/rules-engine backtest -- posts.json --timezone Europe/Istanbul
@@ -390,7 +396,7 @@ pnpm typecheck
 | Extension | React 19, Vite, Manifest V3, Shadow DOM |
 | API | Next.js 15, Vercel Serverless |
 | Database | Prisma 6, PostgreSQL (Neon) |
-| AI | Anthropic Claude (Haiku 4.5 for speed, Sonnet 4.6 for ideas) |
+| AI | Anthropic Claude (Haiku 5.5) |
 | Monorepo | Turborepo, pnpm |
 | Language | TypeScript (strict) |
 

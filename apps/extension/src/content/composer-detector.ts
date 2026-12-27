@@ -16,9 +16,15 @@ const DIALOG = '[role="dialog"], dialog';
 
 // X hides body siblings of its modal. Leave those attributes on the slot
 // and move the same shadow host so React keeps the user's panel state.
+// The modal has `contain: layout paint`, which would position and clip the panel
+// inside it. As a popover the host renders in the top layer, against the window.
 export function placeOverlay(host: HTMLElement, slot: HTMLElement, editor: HTMLElement | null): void {
   const parent = editor?.closest(DIALOG) ?? slot;
   if (host.parentElement !== parent) parent.appendChild(host);
+  if (!('showPopover' in host)) return; // before Chrome 114
+  host.popover ??= 'manual';
+  // Moving the host closes its popover.
+  if (!host.matches(':popover-open')) host.showPopover();
 }
 
 export function composerScope(editor: HTMLElement): HTMLElement {
@@ -31,6 +37,15 @@ export function composerScope(editor: HTMLElement): HTMLElement {
     if (el.querySelector('[data-testid="tweetButtonInline"], [data-testid="toolBar"]')) return el;
   }
   return editor;
+}
+
+/** Whether this editor answers a post: it is on that post's page, or in a dialog that shows the post above it. */
+export function isReplyEditor(editor: HTMLElement): boolean {
+  const dialog = editor.closest(DIALOG);
+  if (!dialog) return /^\/\w+\/status\/\d/.test(location.pathname);
+  return Array.from(dialog.querySelectorAll('article')).some(
+    post => !!(post.compareDocumentPosition(editor) & Node.DOCUMENT_POSITION_FOLLOWING),
+  );
 }
 
 function findComposer(current: HTMLElement | null): HTMLElement | null {
@@ -51,7 +66,13 @@ function findComposer(current: HTMLElement | null): HTMLElement | null {
     ?? candidates[0] ?? null;
 }
 
-type OnTextChange = (composer: HTMLElement | null, text: string) => void;
+// Native textareas update value, while Draft.js renders line breaks in the DOM.
+function readText(editor: HTMLElement): string {
+  return (editor instanceof HTMLTextAreaElement ? editor.value : editor.innerText).trim();
+}
+
+/** `finalText` comes with an empty `text`: what the editor held when it was cleared or closed. */
+type OnTextChange = (composer: HTMLElement | null, text: string, finalText?: string) => void;
 
 export class ComposerDetector {
   private onTextChange: OnTextChange;
@@ -60,6 +81,8 @@ export class ComposerDetector {
   private mediaObserver: MutationObserver | null = null;
   private currentComposer: HTMLElement | null = null;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  /** What the current composer holds, also before the callback has heard of it. */
+  private live = '';
 
   constructor(onTextChange: OnTextChange) {
     this.onTextChange = onTextChange;
@@ -96,12 +119,21 @@ export class ComposerDetector {
 
   private detectComposer = (): void => {
     const composer = findComposer(this.currentComposer);
-    if (composer === this.currentComposer) return;
+    if (composer === this.currentComposer) {
+      // A script can empty a native text box without any event. The page changes
+      // when a post is sent, so look again then.
+      if (composer instanceof HTMLTextAreaElement && this.live && !composer.value) this.handleTextChange();
+      return;
+    }
 
     // Clear any pending analysis of the previous draft before the next debounce.
-    if (this.currentComposer) {
+    const previous = this.currentComposer;
+    if (previous) {
+      // A dialog only covers the text box behind it. That draft is still there.
+      const dialog = composer?.closest(DIALOG);
+      if (dialog && !dialog.contains(previous) && previous.isConnected && readText(previous)) this.live = '';
       this.detachComposer();
-      this.onTextChange(composer, '');
+      this.reportCleared(composer);
     }
     this.currentComposer = composer;
     if (!composer) return;
@@ -135,13 +167,25 @@ export class ComposerDetector {
 
   private handleTextChange = (): void => {
     if (this.debounceTimer) clearTimeout(this.debounceTimer);
+    this.debounceTimer = null;
+    const editor = this.currentComposer;
+    if (!editor?.isConnected) return;
+    const text = readText(editor);
+    // Do not wait here: a post was sent, and the next draft can start at once.
+    if (!text && this.live) {
+      this.reportCleared(editor);
+      return;
+    }
+    this.live = text;
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = null;
-      const editor = this.currentComposer;
-      if (!editor?.isConnected) return;
-      // Native textareas update value, while Draft.js renders line breaks in the DOM.
-      const text = editor instanceof HTMLTextAreaElement ? editor.value : editor.innerText;
-      this.onTextChange(editor, text.trim());
+      if (editor.isConnected) this.onTextChange(editor, readText(editor));
     }, 300);
   };
+
+  private reportCleared(composer: HTMLElement | null): void {
+    const finalText = this.live;
+    this.live = '';
+    this.onTextChange(composer, '', finalText);
+  }
 }

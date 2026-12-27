@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from 'react';
+import { LOCALES } from '../content/i18n';
+import { formatNumber, metricLabels, type TrackedTweet } from './tracked-tweets';
 
 const DEFAULT_API_BASE = 'https://reach-optimizer.vercel.app';
 
@@ -6,20 +8,6 @@ interface UserInfo {
   xUsername: string;
   xDisplayName: string;
   xProfileImage: string;
-}
-
-interface TrackedTweet {
-  id: string;
-  content: string;
-  reachScore: number;
-  tweetUrl?: string;
-  metrics?: {
-    views?: number;
-    likes?: number;
-    replies?: number;
-    retweets?: number;
-  };
-  createdAt: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -122,11 +110,7 @@ function MyTweets() {
         const truncated = tweet.content.length > 50
           ? tweet.content.slice(0, 50) + '...'
           : tweet.content;
-        const hasMetrics = tweet.metrics && (
-          tweet.metrics.views !== undefined ||
-          tweet.metrics.likes !== undefined ||
-          tweet.metrics.replies !== undefined
-        );
+        const labels = metricLabels(tweet);
 
         return (
           <div
@@ -140,23 +124,13 @@ function MyTweets() {
               <span style={scoreBadgeStyle(tweet.reachScore)}>{tweet.reachScore}</span>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ fontSize: 12, color: '#333', lineHeight: 1.4 }}>{truncated}</div>
-                {hasMetrics ? (
+                {labels.length > 0 ? (
                   <div style={{ display: 'flex', gap: 10, marginTop: 4 }}>
-                    {tweet.metrics!.views !== undefined && (
-                      <span style={{ fontSize: 10, color: '#666' }}>
-                        {formatNumber(tweet.metrics!.views!)} views
+                    {labels.map((label) => (
+                      <span key={label} style={{ fontSize: 10, color: '#666' }}>
+                        {label}
                       </span>
-                    )}
-                    {tweet.metrics!.likes !== undefined && (
-                      <span style={{ fontSize: 10, color: '#666' }}>
-                        {formatNumber(tweet.metrics!.likes!)} likes
-                      </span>
-                    )}
-                    {tweet.metrics!.replies !== undefined && (
-                      <span style={{ fontSize: 10, color: '#666' }}>
-                        {formatNumber(tweet.metrics!.replies!)} replies
-                      </span>
-                    )}
+                    ))}
                   </div>
                 ) : (
                   <div style={{ fontSize: 10, color: '#999', marginTop: 4, fontStyle: 'italic' }}>
@@ -193,12 +167,6 @@ function MyTweets() {
       </a>
     </div>
   );
-}
-
-function formatNumber(n: number): string {
-  if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M';
-  if (n >= 1_000) return (n / 1_000).toFixed(1) + 'K';
-  return String(n);
 }
 
 // ---------------------------------------------------------------------------
@@ -365,6 +333,7 @@ function StatusTab({ user, onSignOut }: { user: UserInfo; onSignOut: () => void 
 function SettingsTab() {
   const [apiBase, setApiBase] = useState('');
   const [anthropicKey, setAnthropicKey] = useState('');
+  const [locale, setLocale] = useState('');
   const [showKey, setShowKey] = useState(false);
   const [saved, setSaved] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -376,6 +345,7 @@ function SettingsTab() {
       if (response?.apiBase) setApiBase(response.apiBase);
       if (response?.anthropicKey) setAnthropicKey(response.anthropicKey);
     });
+    chrome.storage.local.get('locale', (r) => setLocale((r.locale as string) ?? ''));
   }, []);
 
   const handleSave = () => {
@@ -387,24 +357,17 @@ function SettingsTab() {
     });
   };
 
-  const handleTestServer = () => {
+  const handleTestServer = async () => {
     setTesting(true);
     setTestResult(null);
+    // The address in the box. The saved one, which the service worker uses, can be another.
     const url = apiBase.trim().replace(/\/+$/, '') || DEFAULT_API_BASE;
-    chrome.runtime.sendMessage(
-      { type: 'API_REQUEST', endpoint: '/api/health', method: 'GET' },
-      (response) => {
-        setTesting(false);
-        if (response?.ok && response.data?.status === 'ok') {
-          setTestResult('ok');
-        } else {
-          fetch(`${url}/api/health`)
-            .then(r => r.json())
-            .then(d => setTestResult(d?.status === 'ok' ? 'ok' : 'fail'))
-            .catch(() => setTestResult('fail'));
-        }
-      },
-    );
+    const ok = await fetch(`${url}/api/health`)
+      .then((r) => r.json())
+      .then((d) => d?.status === 'ok')
+      .catch(() => false);
+    setTesting(false);
+    setTestResult(ok ? 'ok' : 'fail');
   };
 
   const handleTestKey = () => {
@@ -418,7 +381,6 @@ function SettingsTab() {
         type: 'DIRECT_ANTHROPIC',
         systemPrompt: 'Reply with exactly: ok',
         userPrompt: 'ping',
-        maxTokens: 8,
         apiKeyOverride: anthropicKey.trim() || undefined,
       },
       (response) => {
@@ -427,7 +389,13 @@ function SettingsTab() {
     );
   };
 
+  const handleLocale = (value: string) => {
+    setLocale(value);
+    chrome.storage.local.set({ locale: value });
+  };
+
   const handleReset = () => {
+    handleLocale('');
     setApiBase(DEFAULT_API_BASE);
     setAnthropicKey('');
     chrome.runtime.sendMessage({ type: 'SET_SETTINGS', apiBase: '', anthropicKey: '' });
@@ -451,7 +419,7 @@ function SettingsTab() {
         </div>
         <div style={{ fontSize: 10, color: mode === 'byok' ? '#00754d' : '#8a6d00', lineHeight: 1.4 }}>
           {mode === 'byok'
-            ? 'Auto-optimize, slop detection, and suggestions use your Anthropic key directly. No data sent to our servers.'
+            ? 'Auto-optimize, slop detection, and suggestions use your Anthropic key directly. Your drafts are not sent to our servers. If you are signed in, the posts you publish are, for your reach forecast.'
             : 'Add your Anthropic API key below to unlock AI features. Your key stays in your browser.'}
         </div>
       </div>
@@ -513,8 +481,20 @@ function SettingsTab() {
         </div>
       )}
 
+      <label style={{ display: 'block', borderTop: '1px solid #eee', padding: '12px 0', fontSize: 13, fontWeight: 700 }}>
+        Panel language
+        <select
+          value={locale}
+          onChange={(e) => handleLocale(e.target.value)}
+          style={{ display: 'block', width: '100%', marginTop: 6, padding: '8px 10px', border: '1px solid #ddd', borderRadius: 8, fontSize: 12, background: '#fff', color: 'inherit' }}
+        >
+          <option value="">Automatic (same as X)</option>
+          {Object.entries(LOCALES).map(([code, name]) => <option key={code} value={code} lang={code}>{name}</option>)}
+        </select>
+      </label>
+
       {/* Server URL (advanced, optional) */}
-      <div style={{ marginTop: 12, borderTop: '1px solid #eee', paddingTop: 12 }}>
+      <div style={{ borderTop: '1px solid #eee', paddingTop: 12 }}>
         <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4, color: '#666' }}>Advanced: Server URL</div>
         <div style={{ fontSize: 10, color: '#999', marginBottom: 6, lineHeight: 1.4 }}>
           Optional. Only needed if you self-host the API for account health tracking.
